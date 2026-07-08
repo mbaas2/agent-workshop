@@ -58,25 +58,49 @@ though it only runs on Windows.
 ScheduledAction
 
 - Id (guid), Name, Enabled, LastResult (timestamp + Success/Failure + message).
+- LastFired (nullable timestamp of the last attempt, success or failure; the input to
+  NextDue) and, for Once, Fired (bool). Both are persisted on every fire so a restart
+  or crash between firing and saving does not refire a completed action.
 - Trigger and Target.
 
 Trigger (one of)
 
-- Once: absolute DateTime. Marked done after it fires.
+- Once: absolute DateTime. Marked done after it fires, or without firing if its
+  time is already past on launch (see catch-up policy below).
 - Daily: TimeOnly plus a set of weekdays (empty set means every day).
-- Interval: intervalMinutes, optional active window (from/to time of day).
+- Interval: intervalMinutes, optional active window (from/to time of day). The first
+  fire is one interval after the action is enabled (lastFired null means now +
+  intervalMinutes, not immediate). An active window whose `to` is earlier than its
+  `from` crosses midnight (e.g. 22:00 to 02:00) and is treated as one contiguous
+  window.
+
+All times are local (the machine timezone). Across a DST spring-forward, a Daily time
+that does not exist that day shifts forward to the next valid instant; across fall-back
+it fires once, not twice.
+
+Catch-up policy: only occurrences the running app observes fire. Occurrences missed
+while the app was closed are skipped, not replayed. On launch each action is primed
+against the current time: a past Once is marked Fired without firing, and Daily/Interval
+have lastFired fast-forwarded so NextDue is their next future occurrence. There is no
+burst of missed fires on startup.
 
 Pure functions on the engine, unit-tested:
 
-- NextDue(trigger, lastFired, now) -> DateTime? for each trigger type, including
-  weekday roll-over, "already past today" for Daily, and Once returning null once fired.
-- IsDue(action, now) used by the tick loop.
+- NextDue(trigger, lastFired, now) -> DateTime? : the first occurrence strictly after
+  lastFired, covering weekday roll-over, "already past today" for Daily, the first
+  Interval fire (lastFired null gives now + intervalMinutes), and Once returning null
+  once Fired.
+- IsDue(action, now) used by the tick loop: NextDue is non-null and at or before now.
+  The skip-missed policy is realised by launch-time priming (above), not by IsDue firing
+  stale occurrences.
 
 TargetSelector (durable control identity, serialised to JSON)
 
 - Process: executable name (e.g. notepad.exe).
 - Window: Name (title) with a match mode (Exact / Contains / Regex, because titles
-  drift), plus ClassName.
+  drift), plus ClassName. A Regex pattern is validated when captured or edited and
+  rejected there if invalid; at resolve time a pattern failure or timeout degrades to
+  "not found" rather than throwing inside the tick loop.
 - Element: AutomationId, Name, ControlType, ClassName.
 - Ancestry fallback: ordered list of (ControlType, child-index) from window to target.
 - Cached fallback: last-known BoundingRectangle and clickable point relative to the
@@ -94,7 +118,10 @@ these interfaces, with fakes in the test project.
 2. A borderless top-most translucent overlay tracks the cursor (timer poll of cursor
    position + AutomationElement.FromPoint) and draws a highlight rectangle around the
    element currently under the cursor, plus a small caption showing process / control
-   type / name.
+   type / name. The overlay must not resolve itself: it is made click-through and
+   ignored by hit-testing (WS_EX_TRANSPARENT | WS_EX_LAYERED) and its own HWND is
+   excluded from FromPoint, so the resolved element is the control beneath the overlay,
+   not the overlay.
 3. The user confirms with a hotkey (F2) captured by the low-level keyboard hook, not by
    clicking, so confirmation does not activate the target control. Esc cancels.
 4. On confirm, build a TargetSelector from the element and its ancestor chain up to
@@ -120,8 +147,13 @@ Click (IClicker, always physical):
 3. Record Success or Failure (with reason) in the action's LastResult and the log panel.
 
 Scheduling loop: a single 1 Hz timer evaluates each enabled action via IsDue; on due it
-resolves + clicks, updates LastResult, and advances NextDue (disabling Once actions
-after they fire).
+resolves + clicks, updates LastResult and LastFired, and advances NextDue (marking Once
+Fired after it fires). A single-flight guard stops the timer re-entering while a click is
+in progress: a physical click can outlast the tick interval, and a tick arriving before
+the previous one finishes is skipped. Actions due in the same tick fire sequentially,
+ordered by NextDue then Id. Firing advances the schedule on every attempt, success or
+failure: a failed resolve or click records Failure in LastResult and moves to the next
+occurrence. It does not retry the same occurrence.
 
 ## GUI — WinForms, German UI strings
 
@@ -157,12 +189,19 @@ after they fire).
 Core is fully red/green testable in the Linux container with xUnit and fakes for
 ITargetResolver / IClicker:
 
-- NextDue / IsDue for Once, Daily (incl. weekday roll-over and past-time-today),
-  and Interval (incl. active window bounds).
-- Once actions disable after firing; Daily/Interval advance correctly.
-- Selector and action JSON round-trip for every variant.
+- NextDue / IsDue for Once, Daily (incl. weekday roll-over, past-time-today, and a DST
+  spring-forward non-existent time), and Interval (incl. first fire when lastFired is
+  null, active window bounds, and a midnight-crossing active window).
+- Catch-up: on launch a past Once is marked Fired without firing, and Daily/Interval
+  roll NextDue forward to the next future occurrence rather than replaying missed ones.
+- Once actions are marked Fired after firing; Daily/Interval advance correctly.
+- Failure handling: a failed resolve or click records Failure and advances NextDue
+  without retrying the same occurrence.
+- Selector and action JSON round-trip for every variant, including post-fire state
+  (LastFired, Fired, LastResult).
 - Scheduler orchestration: a due action calls resolve then click exactly once and
-  records the result; a "not found" resolve records failure without clicking.
+  records the result; a "not found" resolve records failure without clicking; a tick
+  arriving while a click is in progress is skipped (single-flight).
 
 The FlaUI capture/resolve/click adapters and the WinForms UI are verified manually on the
 Windows host (see below), since they need a live desktop.
@@ -182,7 +221,10 @@ Proposed epic + issue breakdown for the Proceed <issue> pipeline:
 - Container: dotnet test runs ClickScheduler.Core.Tests green (engine, persistence,
   scheduler orchestration).
 - Windows host build: dotnet publish src/ClickScheduler.App -r win-x64 -c Release
-  (single-file, self-contained) produces one .exe.
+  (single-file, self-contained) produces one .exe. Smoke-test the published .exe itself,
+  not just dotnet run, as part of the scaffold: FlaUI.UIA3 COM interop can behave
+  differently under single-file packaging, and surfacing that early avoids a late
+  packaging surprise.
 - Manual smoke test on Windows: open Notepad (or Calculator); in the app create an action
   targeting a known control (e.g. a toolbar or menu button) via "Ziel wählen"; use
   "Test-Klick" to confirm it resolves and clicks; then schedule it for one minute ahead
