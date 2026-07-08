@@ -67,7 +67,9 @@ Trigger (one of)
 
 - Once: absolute DateTime. Marked done after it fires, or without firing if its
   time is already past on launch (see catch-up policy below).
-- Daily: TimeOnly plus a set of weekdays (empty set means every day).
+- Daily: TimeOnly plus a set of weekdays (empty set means every day). The editor offers
+  an explicit "every day" choice rather than inferring it from an empty selection, so
+  "every day" and "none selected" are not conflated.
 - Interval: intervalMinutes, optional active window (from/to time of day). The first
   fire is one interval after the action is enabled (lastFired null means now +
   intervalMinutes, not immediate). An active window whose `to` is earlier than its
@@ -80,9 +82,13 @@ it fires once, not twice.
 
 Catch-up policy: only occurrences the running app observes fire. Occurrences missed
 while the app was closed are skipped, not replayed. On launch each action is primed
-against the current time: a past Once is marked Fired without firing, and Daily/Interval
-have lastFired fast-forwarded so NextDue is their next future occurrence. There is no
-burst of missed fires on startup.
+against the current time: a past Once is marked Fired with LastResult "expired, not
+fired" (distinct from a real fire, so the grid shows why it never ran), and Daily/Interval
+have lastFired fast-forwarded so NextDue is their next future occurrence. The same
+priming applies whenever the gap between two ticks far exceeds the tick interval (system
+sleep/resume or a wall-clock jump): the loop re-primes rather than replaying, and in all
+cases an action fires at most once per tick regardless of how stale NextDue is. There is
+no burst of missed fires on startup or resume.
 
 Pure functions on the engine, unit-tested:
 
@@ -153,7 +159,9 @@ in progress: a physical click can outlast the tick interval, and a tick arriving
 the previous one finishes is skipped. Actions due in the same tick fire sequentially,
 ordered by NextDue then Id. Firing advances the schedule on every attempt, success or
 failure: a failed resolve or click records Failure in LastResult and moves to the next
-occurrence. It does not retry the same occurrence.
+occurrence. It does not retry the same occurrence. Interval arithmetic uses a monotonic
+clock so it is unaffected by wall-clock adjustments; Once and Daily target wall-clock
+times.
 
 ## GUI — WinForms, German UI strings
 
@@ -161,15 +169,21 @@ occurrence. It does not retry the same occurrence.
   Ergebnis, Aktiv). Buttons: Neu, Bearbeiten, Löschen, Aktiv/Inaktiv, Jetzt testen.
   A log panel shows recent fires and errors. A clear "läuft nur im Vordergrund" note.
 - Action editor dialog: Name; trigger type selector (Einmalig / Täglich / Intervall) with
-  the matching inputs (date+time picker; time picker + weekday checkboxes; interval
-  spinner + optional active window); "Ziel wählen" button with captured-target summary and
+  the matching inputs (date+time picker; time picker + weekday checkboxes with an explicit
+  "täglich" every-day option; interval spinner + optional active window); "Ziel wählen"
+  button with captured-target summary and
   a "Test-Klick" button that resolves and clicks immediately for verification.
 
 ## Persistence
 
-- JSON at %APPDATA%\ClickScheduler\actions.json, loaded on start, saved on every change.
+- JSON at %APPDATA%\ClickScheduler\actions.json, loaded on start. Saved on every change,
+  where a change includes runtime state (fire outcomes, launch/resume priming), not only
+  user edits, so LastFired/Fired/LastResult survive a restart.
+- Writes are atomic (write a temp file, then rename over actions.json). A save can now
+  occur as often as once per second, so a crash mid-write must not corrupt the file and
+  lose every action.
 - Serialisation lives in Core and is unit-tested (round-trip of every trigger and
-  selector variant).
+  selector variant, including post-fire state).
 
 ## Key risks and mitigations
 
@@ -192,8 +206,10 @@ ITargetResolver / IClicker:
 - NextDue / IsDue for Once, Daily (incl. weekday roll-over, past-time-today, and a DST
   spring-forward non-existent time), and Interval (incl. first fire when lastFired is
   null, active window bounds, and a midnight-crossing active window).
-- Catch-up: on launch a past Once is marked Fired without firing, and Daily/Interval
-  roll NextDue forward to the next future occurrence rather than replaying missed ones.
+- Catch-up: on launch a past Once is marked Fired (expired) without firing, and
+  Daily/Interval roll NextDue forward to the next future occurrence rather than replaying
+  missed ones; an action whose NextDue is far in the past (sleep/resume or clock jump)
+  fires at most once, not once per missed occurrence.
 - Once actions are marked Fired after firing; Daily/Interval advance correctly.
 - Failure handling: a failed resolve or click records Failure and advances NextDue
   without retrying the same occurrence.
