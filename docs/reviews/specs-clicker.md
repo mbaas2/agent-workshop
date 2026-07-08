@@ -1,4 +1,4 @@
-# Review: Design - Klick-Zeitplaner (app/specs-clicker.md)
+# Review: Design - Klick-Zeitplaner (docs/plans/specs-clicker.md)
 
 ## Summary
 
