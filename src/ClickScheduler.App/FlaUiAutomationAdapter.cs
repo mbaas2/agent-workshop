@@ -40,7 +40,7 @@ public sealed class FlaUiAutomationAdapter : ITargetResolver, IClicker, IDisposa
             var element = ResolveElement(window, target);
             if (element is not null)
             {
-                var point = GetClickablePoint(element);
+                var point = ClickablePointResolution.GetClickablePoint(element);
                 if (point is not null) return ResolveResult.Success(point.Value);
             }
 
@@ -201,19 +201,6 @@ public sealed class FlaUiAutomationAdapter : ITargetResolver, IClicker, IDisposa
         }
 
         return current;
-    }
-
-    private static Point? GetClickablePoint(AutomationElement element)
-    {
-        if (element.TryGetClickablePoint(out var clickablePoint))
-        {
-            return new Point(clickablePoint.X, clickablePoint.Y);
-        }
-
-        var rect = element.BoundingRectangle;
-        if (rect.IsEmpty) return null;
-
-        return new Point(rect.X + (rect.Width / 2), rect.Y + (rect.Height / 2));
     }
 
     private static bool TryRaiseWindow(IntPtr windowHandle)
