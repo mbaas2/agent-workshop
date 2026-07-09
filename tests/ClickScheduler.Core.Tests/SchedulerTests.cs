@@ -81,6 +81,20 @@ public class SchedulerTests
     }
 
     [Fact]
+    public void Tick_fires_a_far_past_stale_action_exactly_once_not_once_per_missed_occurrence()
+    {
+        var trigger = new IntervalTrigger(1);
+        var action = TestActionFactory.NewAction(trigger, lastFired: Now.AddDays(-3)); // ~4,320 missed occurrences
+        var resolver = FakeTargetResolver.AlwaysFound(new Point(0, 0));
+        var clicker = FakeClicker.AlwaysSucceeds();
+        var scheduler = new Scheduler(resolver, clicker);
+
+        scheduler.Tick(new[] { action }, Now);
+
+        Assert.Equal(1, clicker.CallCount);
+    }
+
+    [Fact]
     public void Tick_fires_multiple_due_actions_in_order_by_nextDue_then_id()
     {
         var early = TestActionFactory.NewAction(

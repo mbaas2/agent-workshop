@@ -85,7 +85,7 @@ public class CatchUpTests
     }
 
     [Fact]
-    public void A_far_past_stale_interval_action_fires_at_most_once_per_tick_after_priming()
+    public void Priming_a_stale_interval_trigger_prevents_the_following_tick_from_firing_it()
     {
         var trigger = new IntervalTrigger(1);
         var action = TestActionFactory.NewAction(trigger, lastFired: Now.AddDays(-3)); // ~4,320 missed occurrences
@@ -98,6 +98,6 @@ public class CatchUpTests
 
         scheduler.Tick(new[] { primed }, Now);
 
-        Assert.Equal(1, clicker.CallCount);
+        Assert.Equal(0, clicker.CallCount);
     }
 }
