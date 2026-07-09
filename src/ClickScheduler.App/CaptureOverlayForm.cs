@@ -64,6 +64,8 @@ public sealed class CaptureOverlayForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
+        DrawBanner(e.Graphics);
+
         if (_highlighted is null) return;
 
         var rect = _highlighted.BoundingRectangle;
@@ -80,6 +82,24 @@ public sealed class CaptureOverlayForm : Form
         e.Graphics.FillRectangle(backgroundBrush, captionOrigin.X, captionOrigin.Y, captionSize.Width, captionSize.Height);
         using var textBrush = new SolidBrush(Color.White);
         e.Graphics.DrawString(caption, Font, textBrush, captionOrigin);
+    }
+
+    // A click passes through the overlay to the real control beneath it (by
+    // design: confirming must never activate the target), which is not
+    // discoverable on its own. This banner is the only on-screen indication
+    // that F2/Esc, not a click, are how the user acts on the highlight.
+    private void DrawBanner(Graphics g)
+    {
+        const string text = "F2 = Ziel bestätigen   |   Esc = Abbrechen";
+        using var font = new Font(Font.FontFamily, 12f, FontStyle.Bold);
+        var size = g.MeasureString(text, font);
+        var x = (ClientSize.Width - size.Width) / 2f;
+        const float y = 16f;
+
+        using var backgroundBrush = new SolidBrush(Color.FromArgb(220, Color.Black));
+        g.FillRectangle(backgroundBrush, x - 12, y - 6, size.Width + 24, size.Height + 12);
+        using var textBrush = new SolidBrush(Color.White);
+        g.DrawString(text, font, textBrush, x, y);
     }
 
     private void UpdateHighlight()
