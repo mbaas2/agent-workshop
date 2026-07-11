@@ -7,20 +7,20 @@ namespace ClickScheduler.App;
 public sealed class MainForm : Form
 {
     private readonly string _actionsPath;
-    private readonly FlaUiAutomationAdapter _automation;
-    private readonly Scheduler _scheduler;
+    private readonly SerialWorker<RuntimeAutomationService> _automation;
     private readonly System.Windows.Forms.Timer _tickTimer;
 
     private readonly DataGridView _grid;
     private readonly ListBox _log;
 
     private IReadOnlyList<ScheduledAction> _actions;
+    private bool _tickPending;
+    private bool _automationDisposed;
 
     public MainForm()
     {
         _actionsPath = ResolveActionsPath();
-        _automation = new FlaUiAutomationAdapter();
-        _scheduler = new Scheduler(_automation, _automation);
+        _automation = new SerialWorker<RuntimeAutomationService>(() => new RuntimeAutomationService());
         _actions = LoadActions();
 
         Text = "Klick-Zeitplaner";
@@ -108,20 +108,35 @@ public sealed class MainForm : Form
         return (grid, log);
     }
 
-    private void OnTick(object? sender, EventArgs e)
+    private async void OnTick(object? sender, EventArgs e)
     {
         var now = DateTime.Now;
-        var updated = _scheduler.Tick(_actions, now);
-        if (ReferenceEquals(updated, _actions))
-        {
-            RefreshGrid();
-            return;
-        }
+        RefreshNextDueCells(now);
+        if (_tickPending) return;
 
-        LogFiredActions(_actions, updated);
-        _actions = updated;
-        ActionStore.Save(_actionsPath, _actions);
-        RefreshGrid();
+        _tickPending = true;
+        var before = _actions;
+        try
+        {
+            var updated = await _automation.Enqueue(service => service.Tick(before, now));
+            if (IsDisposed || ReferenceEquals(updated, before)) return;
+
+            LogFiredActions(before, updated);
+            _actions = MergeRuntimeResults(_actions, before, updated);
+            ActionStore.Save(_actionsPath, _actions);
+            RefreshGrid();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) AppendLog($"Scheduler fehlgeschlagen: {ex.Message}");
+        }
+        finally
+        {
+            _tickPending = false;
+        }
     }
 
     private void LogFiredActions(IReadOnlyList<ScheduledAction> before, IReadOnlyList<ScheduledAction> after)
@@ -160,6 +175,38 @@ public sealed class MainForm : Form
         }
     }
 
+    private void RefreshNextDueCells(DateTime now)
+    {
+        foreach (DataGridViewRow row in _grid.Rows)
+        {
+            if (row.Tag is not ScheduledAction action) continue;
+            row.Cells["NextDue"].Value = TriggerFormatting.DescribeNextDue(action, now);
+        }
+    }
+
+    private static IReadOnlyList<ScheduledAction> MergeRuntimeResults(
+        IReadOnlyList<ScheduledAction> current,
+        IReadOnlyList<ScheduledAction> before,
+        IReadOnlyList<ScheduledAction> after)
+    {
+        var changed = new Dictionary<Guid, ScheduledAction>();
+        for (var i = 0; i < after.Count; i++)
+        {
+            if (!ReferenceEquals(before[i], after[i])) changed[after[i].Id] = after[i];
+        }
+
+        return current.Select(action =>
+        {
+            if (!changed.TryGetValue(action.Id, out var runtime)) return action;
+            return action with
+            {
+                LastFired = runtime.LastFired,
+                Fired = runtime.Fired,
+                LastResult = runtime.LastResult,
+            };
+        }).ToList();
+    }
+
     private ScheduledAction? SelectedAction() => _grid.CurrentRow?.Tag as ScheduledAction;
 
     private void SaveAndRefresh()
@@ -170,7 +217,7 @@ public sealed class MainForm : Form
 
     private void OnNewClick(object? sender, EventArgs e)
     {
-        using var editor = new ActionEditorForm(existing: null, _automation, _automation);
+        using var editor = new ActionEditorForm(existing: null, _automation);
         if (editor.ShowDialog(this) != DialogResult.OK || editor.Result is null) return;
 
         _actions = _actions.Append(editor.Result).ToList();
@@ -182,7 +229,7 @@ public sealed class MainForm : Form
         var selected = SelectedAction();
         if (selected is null) return;
 
-        using var editor = new ActionEditorForm(selected, _automation, _automation);
+        using var editor = new ActionEditorForm(selected, _automation);
         if (editor.ShowDialog(this) != DialogResult.OK || editor.Result is null) return;
 
         var updatedResult = editor.Result;
@@ -212,20 +259,35 @@ public sealed class MainForm : Form
         SaveAndRefresh();
     }
 
-    private void OnTestNowClick(object? sender, EventArgs e)
+    private async void OnTestNowClick(object? sender, EventArgs e)
     {
         var selected = SelectedAction();
         if (selected is null) return;
 
-        var resolved = _automation.Resolve(selected.Target);
-        if (!resolved.Found)
+        var button = sender as Button;
+        if (button is not null) button.Enabled = false;
+        AppendLog($"{selected.Name}: Ziel wird geprüft...");
+
+        AutomationTestResult result;
+        try
         {
-            MessageBox.Show(this, $"Nicht gefunden: {resolved.Reason}", "Jetzt testen");
-            return;
+            result = await _automation.Enqueue(service => service.TestClick(selected.Target));
+        }
+        catch (Exception ex)
+        {
+            result = new AutomationTestResult(false, false, ex.Message);
+        }
+        finally
+        {
+            if (button is not null && !IsDisposed) button.Enabled = true;
         }
 
-        var click = _automation.Click(resolved.Point);
-        MessageBox.Show(this, click.Success ? "Klick erfolgreich." : $"Klick fehlgeschlagen: {click.Reason}", "Jetzt testen");
+        if (IsDisposed) return;
+        var message = result.TargetFound
+            ? result.ClickSucceeded ? "Klick erfolgreich." : $"Klick fehlgeschlagen: {result.Reason}"
+            : $"Nicht gefunden: {result.Reason}";
+        AppendLog($"{selected.Name}: {message}");
+        MessageBox.Show(this, message, "Jetzt testen");
     }
 
     protected override void Dispose(bool disposing)
@@ -234,9 +296,24 @@ public sealed class MainForm : Form
         {
             _tickTimer.Stop();
             _tickTimer.Dispose();
-            _automation.Dispose();
+            if (!_automationDisposed)
+            {
+                _automationDisposed = true;
+                _ = DisposeAutomationAsync();
+            }
         }
 
         base.Dispose(disposing);
+    }
+
+    private async Task DisposeAutomationAsync()
+    {
+        try
+        {
+            await _automation.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
     }
 }
