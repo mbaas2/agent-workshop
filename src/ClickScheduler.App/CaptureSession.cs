@@ -2,23 +2,33 @@ using System.Windows.Forms;
 
 namespace ClickScheduler.App;
 
-// Coordinates the "Ziel wählen" flow: hide the app so it does not obscure or
-// get accidentally targeted, run the capture overlay modally, then restore
-// the app regardless of whether the user confirmed or cancelled.
-public sealed class CaptureSession
+// The overlay closes as soon as F2 is pressed. The editor is restored while
+// selector construction continues on the capture worker.
+internal sealed class CaptureSession
 {
-    public ClickScheduler.Core.TargetSelector? Capture(Form appWindow)
+    public async Task<CaptureBuildResult?> CaptureAsync(Form appWindow)
     {
         appWindow.Hide();
         try
         {
             using var overlay = new CaptureOverlayForm();
             overlay.ShowDialog();
-            return overlay.CapturedTarget;
+            overlay.ReleaseInput();
+            appWindow.Show();
+
+            if (overlay.CaptureTask is not { } captureTask) return null;
+            try
+            {
+                return await captureTask;
+            }
+            catch (Exception ex)
+            {
+                return CaptureBuildResult.Failed($"Ziel konnte nicht erfasst werden: {ex.Message}");
+            }
         }
         finally
         {
-            appWindow.Show();
+            if (!appWindow.IsDisposed && !appWindow.Visible) appWindow.Show();
         }
     }
 }

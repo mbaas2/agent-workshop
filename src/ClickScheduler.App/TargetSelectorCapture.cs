@@ -17,15 +17,21 @@ internal static class TargetSelectorCapture
     public static TargetSelector Build(AutomationElement element, AutomationBase automation)
     {
         var (window, ancestry) = WalkToWindow(element, automation);
+        var windowName = UiAutomationProperty.ReadOrDefault(() => window.Name, string.Empty);
+        var windowClassName = UiAutomationProperty.ReadOrDefault(() => window.ClassName, string.Empty);
+        var automationId = UiAutomationProperty.ReadOrDefault(() => element.AutomationId, string.Empty);
+        var elementName = UiAutomationProperty.ReadOrDefault(() => element.Name, string.Empty);
+        var controlType = UiAutomationProperty.ReadOrDefault(() => element.ControlType.ToString(), string.Empty);
+        var elementClassName = UiAutomationProperty.ReadOrDefault(() => element.ClassName, string.Empty);
 
         return new TargetSelector(
             ProcessExecutableName: ResolveExecutableName(window),
-            Window: new WindowSelector(window.Name ?? string.Empty, WindowMatchMode.Exact, window.ClassName ?? string.Empty),
+            Window: new WindowSelector(windowName, WindowMatchMode.Exact, windowClassName),
             Element: new ElementSelector(
-                AutomationId: NullIfEmpty(element.AutomationId),
-                Name: NullIfEmpty(element.Name),
-                ControlType: element.ControlType.ToString(),
-                ClassName: NullIfEmpty(element.ClassName)),
+                AutomationId: NullIfEmpty(automationId),
+                Name: NullIfEmpty(elementName),
+                ControlType: NullIfEmpty(controlType),
+                ClassName: NullIfEmpty(elementClassName)),
             Ancestry: ancestry,
             Cached: BuildCachedFallback(element, window));
     }
@@ -37,11 +43,20 @@ internal static class TargetSelectorCapture
         var steps = new List<AncestryStep>();
         var current = element;
 
-        while (current.Parent is { } parent && !automation.Compare(parent, desktop))
+        while (TryGetParent(current) is { } parent && !automation.Compare(parent, desktop))
         {
-            var siblings = parent.FindAllChildren(cf => cf.ByControlType(current.ControlType));
-            var index = Array.IndexOf(siblings, current);
-            steps.Insert(0, new AncestryStep(current.ControlType.ToString(), index));
+            try
+            {
+                var controlType = current.ControlType;
+                var siblings = parent.FindAllChildren(cf => cf.ByControlType(controlType));
+                var index = Array.IndexOf(siblings, current);
+                steps.Insert(0, new AncestryStep(controlType.ToString(), index));
+            }
+            catch (Exception)
+            {
+                break;
+            }
+
             current = parent;
         }
 
@@ -53,8 +68,15 @@ internal static class TargetSelectorCapture
         var point = ClickablePointResolution.GetClickablePoint(element);
         if (point is null) return null;
 
-        var elementRect = element.BoundingRectangle;
-        var windowOrigin = window.BoundingRectangle.Location;
+        var elementRect = UiAutomationProperty.ReadOrDefault(
+            () => element.BoundingRectangle,
+            System.Drawing.Rectangle.Empty);
+        var windowRect = UiAutomationProperty.ReadOrDefault(
+            () => window.BoundingRectangle,
+            System.Drawing.Rectangle.Empty);
+        if (elementRect.IsEmpty || windowRect.IsEmpty) return null;
+
+        var windowOrigin = windowRect.Location;
 
         return new CachedFallback(
             new Rectangle(elementRect.X - windowOrigin.X, elementRect.Y - windowOrigin.Y, elementRect.Width, elementRect.Height),
@@ -63,7 +85,9 @@ internal static class TargetSelectorCapture
 
     private static string ResolveExecutableName(AutomationElement window)
     {
-        var processId = window.Properties.ProcessId.ValueOrDefault;
+        var processId = UiAutomationProperty.ReadOrDefault(
+            () => window.Properties.ProcessId.ValueOrDefault,
+            0);
         try
         {
             using var process = Process.GetProcessById(processId);
@@ -74,6 +98,9 @@ internal static class TargetSelectorCapture
             return string.Empty;
         }
     }
+
+    private static AutomationElement? TryGetParent(AutomationElement element) =>
+        UiAutomationProperty.ReadOrDefault<AutomationElement?>(() => element.Parent, null);
 
     private static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
 }

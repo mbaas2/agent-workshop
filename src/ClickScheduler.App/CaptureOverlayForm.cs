@@ -1,31 +1,29 @@
 using System.Drawing;
 using System.Windows.Forms;
-using FlaUI.Core.AutomationElements;
-using FlaUI.UIA3;
-// Not `using ClickScheduler.Core;`: this file draws with System.Drawing's
-// Point/Rectangle throughout, which would collide with Core's own types of
-// the same name. TargetSelector is referenced fully qualified instead.
 
 namespace ClickScheduler.App;
 
-// A borderless, top-most, click-through overlay that highlights the element
-// under the cursor while the user picks a target ("Ziel wählen"). The
-// overlay is fully transparent (TransparencyKey) apart from the drawn
-// highlight and caption, and WS_EX_TRANSPARENT/WS_EX_TOOLWINDOW keep it out
-// of hit-testing and the taskbar/alt-tab list, so the element resolved under
-// the cursor is always the control beneath the overlay, never the overlay
-// itself.
+// The UI thread paints immutable snapshots only. FromPoint, provider property
+// reads and selector construction stay on the serial capture worker because a
+// target application's UI Automation provider can block for several seconds.
 public sealed class CaptureOverlayForm : Form
 {
     private const int PollIntervalMs = 50;
     private static readonly Color TransparentKey = Color.FromArgb(255, 1, 2, 3);
 
-    private readonly UIA3Automation _automation = new();
+    private readonly SerialWorker<CaptureAutomationService> _automation =
+        new(() => new CaptureAutomationService());
     private readonly System.Windows.Forms.Timer _pollTimer;
     private readonly KeyboardHook _hook;
-    private AutomationElement? _highlighted;
+    private CaptureHighlight? _highlighted;
+    private string _status = string.Empty;
+    private bool _pollPending;
+    private bool _capturePending;
+    private bool _inputReleased;
+    private bool _workerDisposed;
+    private int _keyDispatchPending;
 
-    public ClickScheduler.Core.TargetSelector? CapturedTarget { get; private set; }
+    internal Task<CaptureBuildResult>? CaptureTask { get; private set; }
 
     public CaptureOverlayForm()
     {
@@ -64,94 +62,137 @@ public sealed class CaptureOverlayForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        if (_highlighted is null) return;
+        if (_highlighted is { } highlighted)
+        {
+            var rect = highlighted.Rectangle;
+            var localRect = new Rectangle(rect.X - Bounds.X, rect.Y - Bounds.Y, rect.Width, rect.Height);
 
-        var rect = _highlighted.BoundingRectangle;
-        var localRect = new Rectangle(rect.X - Bounds.X, rect.Y - Bounds.Y, rect.Width, rect.Height);
+            using var pen = new Pen(Color.Red, 2);
+            e.Graphics.DrawRectangle(pen, localRect);
 
-        using var pen = new Pen(Color.Red, 2);
-        e.Graphics.DrawRectangle(pen, localRect);
+            var captionSize = e.Graphics.MeasureString(highlighted.Caption, Font);
+            var captionOrigin = new PointF(localRect.X, Math.Max(0, localRect.Y - captionSize.Height));
+            DrawCaption(e.Graphics, highlighted.Caption, captionOrigin, captionSize, Font);
+        }
 
-        var caption = DescribeElement(_highlighted);
-        var captionSize = e.Graphics.MeasureString(caption, Font);
-        var captionOrigin = new PointF(localRect.X, Math.Max(0, localRect.Y - captionSize.Height));
-
-        using var backgroundBrush = new SolidBrush(Color.FromArgb(200, Color.Black));
-        e.Graphics.FillRectangle(backgroundBrush, captionOrigin.X, captionOrigin.Y, captionSize.Width, captionSize.Height);
-        using var textBrush = new SolidBrush(Color.White);
-        e.Graphics.DrawString(caption, Font, textBrush, captionOrigin);
+        if (!string.IsNullOrEmpty(_status))
+        {
+            var statusSize = e.Graphics.MeasureString(_status, Font);
+            var statusOrigin = new PointF((ClientSize.Width - statusSize.Width) / 2, 20);
+            DrawCaption(e.Graphics, _status, statusOrigin, statusSize, Font);
+        }
     }
 
-    private void UpdateHighlight()
+    private static void DrawCaption(Graphics graphics, string text, PointF origin, SizeF size, Font font)
     {
-        NativeMethods.GetCursorPos(out var cursor);
+        using var backgroundBrush = new SolidBrush(Color.FromArgb(220, Color.Black));
+        graphics.FillRectangle(backgroundBrush, origin.X, origin.Y, size.Width, size.Height);
+        using var textBrush = new SolidBrush(Color.White);
+        graphics.DrawString(text, font, textBrush, origin);
+    }
 
-        AutomationElement? element;
+    private async void UpdateHighlight()
+    {
+        if (_pollPending) return;
+        _pollPending = true;
+
         try
         {
-            element = _automation.FromPoint(new Point(cursor.X, cursor.Y));
+            NativeMethods.GetCursorPos(out var cursor);
+            var highlighted = await _automation.Enqueue(service =>
+                service.FindAt(new Point(cursor.X, cursor.Y), Handle));
+            if (IsDisposed || Equals(highlighted, _highlighted)) return;
+
+            _highlighted = highlighted;
+            _status = string.Empty;
+            Invalidate();
         }
-        catch
+        catch (ObjectDisposedException)
         {
-            element = null;
         }
-
-        // Defensive: WS_EX_TRANSPARENT already excludes this window from hit
-        // testing, but never highlight the overlay itself if it is somehow
-        // still resolved.
-        if (element is not null && element.Properties.NativeWindowHandle.ValueOrDefault == Handle)
+        catch (Exception ex)
         {
-            element = null;
+            if (!IsDisposed)
+            {
+                _status = $"Zielsuche fehlgeschlagen: {ex.Message}";
+                Invalidate();
+            }
         }
-
-        if (Equals(element, _highlighted)) return;
-
-        _highlighted = element;
-        Invalidate();
+        finally
+        {
+            _pollPending = false;
+        }
     }
 
     private void OnKeyDown(Keys key)
     {
-        if (key == Keys.F2 && _highlighted is not null)
+        if (key is not (Keys.F2 or Keys.Escape)) return;
+        if (Interlocked.Exchange(ref _keyDispatchPending, 1) != 0) return;
+
+        try
         {
-            CapturedTarget = TargetSelectorCapture.Build(_highlighted, _automation);
-            Close();
+            BeginInvoke(new Action(() =>
+            {
+                Interlocked.Exchange(ref _keyDispatchPending, 0);
+                HandleKey(key);
+            }));
         }
-        else if (key == Keys.Escape)
+        catch (InvalidOperationException)
         {
-            CapturedTarget = null;
-            Close();
+            Interlocked.Exchange(ref _keyDispatchPending, 0);
         }
     }
 
-    private static string DescribeElement(AutomationElement element)
+    private void HandleKey(Keys key)
     {
-        var processId = element.Properties.ProcessId.ValueOrDefault;
-        string processName;
-        try
+        if (key == Keys.Escape)
         {
-            using var process = System.Diagnostics.Process.GetProcessById(processId);
-            processName = process.ProcessName;
-        }
-        catch
-        {
-            processName = $"pid {processId}";
+            _pollTimer.Stop();
+            Close();
+            return;
         }
 
-        return $"{processName} | {element.ControlType} | {element.Name}";
+        if (_capturePending) return;
+        _capturePending = true;
+
+        _pollTimer.Stop();
+        CaptureTask = _automation.Enqueue(service => service.BuildTarget());
+        Close();
+    }
+
+    internal void ReleaseInput()
+    {
+        if (_inputReleased) return;
+        _inputReleased = true;
+        _pollTimer.Stop();
+        _hook.KeyDown -= OnKeyDown;
+        _hook.Dispose();
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
-            _pollTimer.Stop();
+            ReleaseInput();
             _pollTimer.Dispose();
-            _hook.KeyDown -= OnKeyDown;
-            _hook.Dispose();
-            _automation.Dispose();
+            if (!_workerDisposed)
+            {
+                _workerDisposed = true;
+                _ = DisposeAutomationAsync();
+            }
         }
 
         base.Dispose(disposing);
+    }
+
+    private async Task DisposeAutomationAsync()
+    {
+        try
+        {
+            await _automation.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
     }
 }

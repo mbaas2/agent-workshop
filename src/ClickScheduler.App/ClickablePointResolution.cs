@@ -8,12 +8,20 @@ internal static class ClickablePointResolution
 {
     public static Point? GetClickablePoint(AutomationElement element)
     {
-        if (element.TryGetClickablePoint(out var clickablePoint))
+        try
         {
-            return new Point(clickablePoint.X, clickablePoint.Y);
+            if (element.TryGetClickablePoint(out var clickablePoint))
+            {
+                return new Point(clickablePoint.X, clickablePoint.Y);
+            }
+        }
+        catch (Exception)
+        {
         }
 
-        var rect = element.BoundingRectangle;
+        var rect = UiAutomationProperty.ReadOrDefault(
+            () => element.BoundingRectangle,
+            System.Drawing.Rectangle.Empty);
         if (rect.IsEmpty) return null;
 
         return new Point(rect.X + (rect.Width / 2), rect.Y + (rect.Height / 2));

@@ -18,8 +18,7 @@ public sealed class ActionEditorForm : Form
     };
 
     private readonly ScheduledAction? _existing;
-    private readonly ITargetResolver _resolver;
-    private readonly IClicker _clicker;
+    private readonly SerialWorker<RuntimeAutomationService> _automation;
 
     private readonly TextBox _nameBox = new();
 
@@ -52,14 +51,14 @@ public sealed class ActionEditorForm : Form
     private readonly Button _cancelButton = new() { Text = "Abbrechen", DialogResult = DialogResult.Cancel };
 
     private TargetSelector? _capturedTarget;
+    private int _previewRequest;
 
     public ScheduledAction? Result { get; private set; }
 
-    public ActionEditorForm(ScheduledAction? existing, ITargetResolver resolver, IClicker clicker)
+    internal ActionEditorForm(ScheduledAction? existing, SerialWorker<RuntimeAutomationService> automation)
     {
         _existing = existing;
-        _resolver = resolver;
-        _clicker = clicker;
+        _automation = automation;
 
         Text = existing is null ? "Neue Aktion" : "Aktion bearbeiten";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -73,7 +72,12 @@ public sealed class ActionEditorForm : Form
         LoadFrom(existing);
         UpdatePanelVisibility();
         UpdateTargetSummary();
-        UpdateResolvePreview();
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        _ = UpdateResolvePreviewAsync();
     }
 
     private void BuildLayout()
@@ -225,17 +229,48 @@ public sealed class ActionEditorForm : Form
         foreach (var checkbox in _weekdayChecks) checkbox.Enabled = enabled;
     }
 
-    private void OnChooseTargetClick(object? sender, EventArgs e)
+    private async void OnChooseTargetClick(object? sender, EventArgs e)
     {
-        var captured = new CaptureSession().Capture(this);
-        if (captured is null) return;
+        var previousPreview = _resolvePreviewLabel.Text;
+        _chooseTargetButton.Enabled = false;
+        _saveButton.Enabled = false;
+        _testClickButton.Enabled = false;
+        _resolvePreviewLabel.Text = "Ziel wird analysiert...";
+
+        CaptureBuildResult? result;
+        try
+        {
+            result = await new CaptureSession().CaptureAsync(this);
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                _chooseTargetButton.Enabled = true;
+                _saveButton.Enabled = true;
+                _testClickButton.Enabled = true;
+            }
+        }
+
+        if (IsDisposed) return;
+        if (result is null)
+        {
+            _resolvePreviewLabel.Text = previousPreview;
+            return;
+        }
+
+        if (result.Target is not { } captured)
+        {
+            _resolvePreviewLabel.Text = result.Error;
+            return;
+        }
 
         _capturedTarget = captured;
         UpdateTargetSummary();
-        UpdateResolvePreview();
+        _resolvePreviewLabel.Text = "Ziel erfasst.";
     }
 
-    private void OnTestClickClick(object? sender, EventArgs e)
+    private async void OnTestClickClick(object? sender, EventArgs e)
     {
         if (_capturedTarget is null)
         {
@@ -243,15 +278,30 @@ public sealed class ActionEditorForm : Form
             return;
         }
 
-        var resolved = _resolver.Resolve(_capturedTarget);
-        if (!resolved.Found)
+        var target = _capturedTarget;
+        var request = ++_previewRequest;
+        _testClickButton.Enabled = false;
+        _resolvePreviewLabel.Text = "Ziel wird geprüft...";
+
+        AutomationTestResult result;
+        try
         {
-            MessageBox.Show(this, $"Nicht gefunden: {resolved.Reason}", "Test-Klick");
-            return;
+            result = await _automation.Enqueue(service => service.TestClick(target));
+        }
+        catch (Exception ex)
+        {
+            result = new AutomationTestResult(false, false, ex.Message);
+        }
+        finally
+        {
+            if (!IsDisposed) _testClickButton.Enabled = true;
         }
 
-        var click = _clicker.Click(resolved.Point);
-        MessageBox.Show(this, click.Success ? "Klick erfolgreich." : $"Klick fehlgeschlagen: {click.Reason}", "Test-Klick");
+        if (IsDisposed || request != _previewRequest) return;
+        _resolvePreviewLabel.Text = result.TargetFound
+            ? result.ClickSucceeded ? "Klick erfolgreich." : $"Klick fehlgeschlagen: {result.Reason}"
+            : $"Nicht gefunden: {result.Reason}";
+        MessageBox.Show(this, _resolvePreviewLabel.Text, "Test-Klick");
     }
 
     private void OnSaveClick(object? sender, EventArgs e)
@@ -312,15 +362,28 @@ public sealed class ActionEditorForm : Form
             : $"{_capturedTarget.ProcessExecutableName} | {_capturedTarget.Window.Name}";
     }
 
-    private void UpdateResolvePreview()
+    private async Task UpdateResolvePreviewAsync()
     {
-        if (_capturedTarget is null)
+        var target = _capturedTarget;
+        var request = ++_previewRequest;
+        if (target is null)
         {
             _resolvePreviewLabel.Text = string.Empty;
             return;
         }
 
-        var result = _resolver.Resolve(_capturedTarget);
+        _resolvePreviewLabel.Text = "Ziel wird geprüft...";
+        ResolveResult result;
+        try
+        {
+            result = await _automation.Enqueue(service => service.Resolve(target));
+        }
+        catch (Exception ex)
+        {
+            result = ResolveResult.NotFound(ex.Message);
+        }
+
+        if (IsDisposed || request != _previewRequest) return;
         _resolvePreviewLabel.Text = result.Found
             ? $"Aufgelöst: ({result.Point.X}, {result.Point.Y})"
             : $"Nicht gefunden: {result.Reason}";

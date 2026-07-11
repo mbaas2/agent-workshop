@@ -18,4 +18,8 @@
     <ProjectReference Include="..\ClickScheduler.Core\ClickScheduler.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="ClickScheduler.App.Tests" />
+  </ItemGroup>
+
 </Project>
