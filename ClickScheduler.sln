@@ -13,6 +13,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{7BF503DD
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ClickScheduler.Core.Tests", "tests\ClickScheduler.Core.Tests\ClickScheduler.Core.Tests.csproj", "{EF8E88BF-C85D-4C96-A5C7-7588138A9E7D}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ClickScheduler.App.Tests", "tests\ClickScheduler.App.Tests\ClickScheduler.App.Tests.csproj", "{D82BD42A-24D2-4F2B-B548-1AABF65AC2B8}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -34,10 +36,15 @@ Global
 		{EF8E88BF-C85D-4C96-A5C7-7588138A9E7D}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{EF8E88BF-C85D-4C96-A5C7-7588138A9E7D}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{EF8E88BF-C85D-4C96-A5C7-7588138A9E7D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D82BD42A-24D2-4F2B-B548-1AABF65AC2B8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D82BD42A-24D2-4F2B-B548-1AABF65AC2B8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D82BD42A-24D2-4F2B-B548-1AABF65AC2B8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D82BD42A-24D2-4F2B-B548-1AABF65AC2B8}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{4BF99EE5-EA6E-4C20-AB05-CA76CA269485} = {A35C7E46-5964-44F8-834F-86C187A47167}
 		{A25C4418-64BD-4ED8-A3C3-86B0F8DEB0F3} = {A35C7E46-5964-44F8-834F-86C187A47167}
 		{EF8E88BF-C85D-4C96-A5C7-7588138A9E7D} = {7BF503DD-3338-466E-BFC2-53FCAB563AEA}
+		{D82BD42A-24D2-4F2B-B548-1AABF65AC2B8} = {7BF503DD-3338-466E-BFC2-53FCAB563AEA}
 	EndGlobalSection
 EndGlobal
